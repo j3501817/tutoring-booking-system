@@ -347,5 +347,87 @@ public class ParentCalendarBookingTests
         Assert.All(headers, h => Assert.False(string.IsNullOrWhiteSpace(h)));
         Assert.DoesNotContain("(台北)", headers[1]); // 簡潔不冗贅，避免窄螢幕斷行
     }
+
+    [Fact]
+    public void RecurringBookingHelper_BiWeekly_SkipsHolidayWeekAndShiftsToNextOpenWeek()
+    {
+        // 情境：週四開放日期分別為 W1(12/31), W2(1/7), [W3(1/14) 停課休假已排除], W4(1/21), W5(1/28), W6(2/4)
+        var openDates = new[]
+        {
+            new DateOnly(2026, 12, 31), // W1 (Mon: 2026-12-28)
+            new DateOnly(2027, 1, 7),   // W2 (Mon: 2027-01-04)
+            // 2027-01-14 為停課休假週
+            new DateOnly(2027, 1, 21),  // W4 (Mon: 2027-01-18)
+            new DateOnly(2027, 1, 28),  // W5 (Mon: 2027-01-25)
+            new DateOnly(2027, 2, 4)    // W6 (Mon: 2027-02-01)
+        };
+
+        // 勾選「自動跳過停課週（順延）」：以實際開放週次隔週排課 -> 應選取 W1, W4, W6
+        var selectedMondays = RecurringBookingHelper.SelectBiWeeklyMondays(openDates, skipHolidayWeeks: true);
+
+        Assert.Equal(3, selectedMondays.Count);
+        Assert.Contains(new DateOnly(2026, 12, 28), selectedMondays); // W1
+        Assert.DoesNotContain(new DateOnly(2027, 1, 4), selectedMondays); // W2 隔週略過
+        Assert.Contains(new DateOnly(2027, 1, 18), selectedMondays);  // W4（跳過 W3 停課週後順延）
+        Assert.DoesNotContain(new DateOnly(2027, 1, 25), selectedMondays); // W5 隔週略過
+        Assert.Contains(new DateOnly(2027, 2, 1), selectedMondays);   // W6
+    }
+
+    [Fact]
+    public void RecurringBookingHelper_BiWeekly_WithoutShift_MaintainsCalendarOddEvenWeeks()
+    {
+        var openDates = new[]
+        {
+            new DateOnly(2026, 12, 31), // W1 (offset 0)
+            new DateOnly(2027, 1, 7),   // W2 (offset 1)
+            // W3 (offset 2) 停課休假
+            new DateOnly(2027, 1, 21),  // W4 (offset 3)
+            new DateOnly(2027, 1, 28),  // W5 (offset 4)
+            new DateOnly(2027, 2, 4)    // W6 (offset 5)
+        };
+
+        // 取消勾選「順延」：維持原日曆單雙週節奏 -> 應選取 W1(offset 0), W5(offset 4)
+        var selectedMondays = RecurringBookingHelper.SelectBiWeeklyMondays(openDates, skipHolidayWeeks: false);
+
+        Assert.Equal(2, selectedMondays.Count);
+        Assert.Contains(new DateOnly(2026, 12, 28), selectedMondays); // W1
+        Assert.Contains(new DateOnly(2027, 1, 25), selectedMondays);  // W5
+        Assert.DoesNotContain(new DateOnly(2027, 1, 18), selectedMondays); // W4 不順延
+    }
+
+    [Fact]
+    public void RecurringBookingHelper_EvaluateCredits_CountsOnlySmallGroupAndDetectsShortfall()
+    {
+        // 學生有 2 堂，勾選 2 堂小組指導 + 3 堂團體輔導 -> 應足夠（僅扣 2 堂）
+        var okResult = RecurringBookingHelper.EvaluateCredits(2, new[]
+        {
+            SlotType.SmallGroup,
+            SlotType.GroupCounseling,
+            SlotType.SmallGroup,
+            SlotType.GroupCounseling,
+            SlotType.GroupCounseling
+        });
+
+        Assert.True(okResult.IsSufficient);
+        Assert.Equal(2, okResult.RequiredCredits);
+        Assert.Equal(2, okResult.SmallGroupCount);
+        Assert.Equal(3, okResult.GroupCounselingCount);
+        Assert.Equal(0, okResult.Shortfall);
+
+        // 學生有 1 堂，勾選 3 堂小組指導 + 1 堂團體輔導 -> 應不足，缺少 2 堂
+        var insufficientResult = RecurringBookingHelper.EvaluateCredits(1, new[]
+        {
+            SlotType.SmallGroup,
+            SlotType.SmallGroup,
+            SlotType.SmallGroup,
+            SlotType.GroupCounseling
+        });
+
+        Assert.False(insufficientResult.IsSufficient);
+        Assert.Equal(3, insufficientResult.RequiredCredits);
+        Assert.Equal(3, insufficientResult.SmallGroupCount);
+        Assert.Equal(1, insufficientResult.GroupCounselingCount);
+        Assert.Equal(2, insufficientResult.Shortfall);
+    }
 }
 

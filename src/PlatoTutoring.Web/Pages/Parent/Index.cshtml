@@ -910,23 +910,34 @@
             </div>
             @if (Model.SelectedStudent != null)
             {
-                <form method="post" asp-page-handler="RecurringBook">
+                var existingSmallGroupProgressIds = Model.StudentBookings
+                    .Where(b => b.Status == BookingStatus.Confirmed && b.TutoringSlot != null && b.TutoringSlot.SlotType == SlotType.SmallGroup)
+                    .Select(b => b.TutoringSlot!.CourseProgressId)
+                    .Distinct()
+                    .ToList();
+                var existingSmallGroupProgressCsv = string.Join(",", existingSmallGroupProgressIds);
+
+                <form method="post" asp-page-handler="RecurringBook" id="recurringBookingForm"
+                      data-total-credits="@Model.SelectedStudent.TotalCredits"
+                      data-bonus-credits="@Model.SelectedStudent.BonusCredits"
+                      data-paid-credits="@Model.SelectedStudent.PaidCredits"
+                      data-existing-sg-progress="@existingSmallGroupProgressCsv">
                     <div class="modal-body">
                         <input type="hidden" name="studentId" value="@Model.SelectedStudent.Id" />
                         
-                        <!-- 篩選條件：週一～週日 & 年別 -->
+                        <!-- 篩選條件：週一～週日、年別、週期頻率與停課週處理 -->
                         <div class="p-3 bg-light rounded-3 mb-3 border">
                             <div class="row g-3 align-items-center">
                                 <div class="col-12 col-md-7">
                                     <label class="form-label small fw-bold text-dark mb-1">星期篩選（週一至週日）：</label>
                                     <div class="d-flex flex-wrap gap-1" id="recurringDayFilters">
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="1">週一</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="2">週二</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="3">週三</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="4">週四</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="5">週五</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="6">週六</button>
-                                        <button type="button" class="btn btn-sm btn-outline-primary active day-filter-btn" data-day="0">週日</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="1">週一</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="2">週二</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="3">週三</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="4">週四</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="5">週五</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="6">週六</button>
+                                        <button type="button" class="btn btn-sm btn-primary active day-filter-btn" data-day="0">週日</button>
                                         <button type="button" class="btn btn-sm btn-link text-decoration-none py-0 px-2" onclick="toggleAllDays(true)">全選</button>
                                         <button type="button" class="btn btn-sm btn-link text-decoration-none py-0 px-1 text-secondary" onclick="toggleAllDays(false)">清空</button>
                                     </div>
@@ -941,6 +952,48 @@
                                         }
                                     </select>
                                 </div>
+                                <div class="col-12 col-md-6">
+                                    <label class="form-label small fw-bold text-dark mb-1">週期頻率：</label>
+                                    <div class="btn-group btn-group-sm w-100" role="group" aria-label="週期頻率">
+                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqWeekly" value="weekly" checked onchange="filterRecurringSlots()">
+                                        <label class="btn btn-outline-primary fw-semibold" for="freqWeekly">每週</label>
+                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqBiweekly" value="biweekly" onchange="filterRecurringSlots()">
+                                        <label class="btn btn-outline-primary fw-semibold" for="freqBiweekly">隔週（每 2 週）</label>
+                                    </div>
+                                </div>
+                                <div class="col-12 col-md-6">
+                                    <div class="form-check form-switch mt-md-3">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="recurringSkipHolidayWeeks" checked onchange="filterRecurringSlots()">
+                                        <label class="form-check-label small fw-bold text-dark" for="recurringSkipHolidayWeeks">
+                                            自動跳過休假日／停課週
+                                        </label>
+                                    </div>
+                                    <div class="small text-muted" id="recurringSkipHint" style="font-size: 0.75rem;">
+                                        自動排除休假日；隔週模式下遇停課週將自動順延至下一開放週。
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 剩餘堂數與本次扣堂試算 -->
+                        <div class="p-3 rounded-3 mb-3 border bg-white" id="recurringCreditSummaryBox">
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                <div class="small">
+                                    <span class="fw-bold text-dark"><i class="bi bi-coin me-1 text-warning"></i>目前可用堂數：</span>
+                                    <span class="badge bg-primary">@Model.SelectedStudent.TotalCredits 堂</span>
+                                    <span class="text-muted ms-1">（贈送 @Model.SelectedStudent.BonusCredits 堂 ＋ 付費 @Model.SelectedStudent.PaidCredits 堂）</span>
+                                </div>
+                                <div class="small" id="recurringSelectionStats">
+                                    已勾選 <strong>0</strong> 堂（小組指導 <strong>0</strong> 堂【扣 0 堂】、團體輔導 <strong>0</strong> 堂【免扣堂】）｜預估剩餘 <strong class="text-success">@Model.SelectedStudent.TotalCredits</strong> 堂
+                                </div>
+                            </div>
+                            <div class="alert alert-danger py-2 px-3 small mt-2 mb-0 d-none" id="recurringCreditWarning">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i>
+                                <span id="recurringCreditWarningText"></span>
+                            </div>
+                            <div class="alert alert-info py-2 px-3 small mt-2 mb-0 d-none" id="recurringAutoSelectNotice">
+                                <i class="bi bi-info-circle-fill me-1"></i>
+                                <span id="recurringAutoSelectNoticeText"></span>
                             </div>
                         </div>
 
@@ -956,14 +1009,17 @@
                                 </select>
                             </div>
                             <div class="col-12 col-md-6 d-flex align-items-end justify-content-md-end gap-2 pt-2 pt-md-0">
-                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="selectAllVisibleSlots(true)">勾選所有符合時段</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="selectAllVisibleSlots(true)">勾選符合時段（依剩餘堂數）</button>
                                 <button type="button" class="btn btn-sm btn-outline-secondary" onclick="selectAllVisibleSlots(false)">全取消</button>
                             </div>
                         </div>
 
                         <!-- 可預約時段清單 -->
                         <div class="d-flex justify-content-between align-items-center mb-1">
-                            <span class="small fw-bold text-dark">可預約時段清單：</span>
+                            <span class="small fw-bold text-dark">
+                                可預約時段清單：
+                                <span class="text-muted fw-normal ms-1" id="recurringHolidaySkippedBadge"></span>
+                            </span>
                             <span class="small text-muted d-md-none" style="font-size: 0.75rem;"><i class="bi bi-arrows-expand me-1"></i>可左右滑動查看</span>
                         </div>
                         <div class="table-responsive border rounded-3 mb-2" style="max-height: 380px;">
@@ -989,16 +1045,24 @@
                                         @foreach (var slot in Model.AllCurrentSlots.OrderBy(s => s.StartsAtUtc))
                                         {
                                             var slotTpe = BookingService.ToTaipeiTime(slot.StartsAtUtc);
+                                            var slotDateOnly = DateOnly.FromDateTime(slotTpe);
                                             var dayOfWeekInt = (int)slotTpe.DayOfWeek;
                                             var dayOfWeekZh = "日一二三四五六"[dayOfWeekInt];
+                                            var isHoliday = Model.HolidayDates.Contains(slotDateOnly);
+                                            var holidayName = isHoliday && Model.HolidayNames.TryGetValue(slotDateOnly, out var hn) ? hn : "機構休假日";
+                                            var isSmallGroup = slot.SlotType == SlotType.SmallGroup;
                                             var isMyBooked = Model.StudentBookings.Any(b => b.TutoringSlotId == slot.Id);
                                             var isCutoff = slot.StartsAtUtc <= DateTime.UtcNow.AddMinutes(30);
                                             var isFull = slot.RemainingSeats <= 0;
-                                            var isDisabled = isMyBooked || isCutoff || isFull;
+                                            var isDisabled = isHoliday || isMyBooked || isCutoff || isFull;
 
-                                            <tr class="recurring-slot-row"
+                                            <tr class="recurring-slot-row @(isHoliday ? "table-secondary text-muted" : "")"
+                                                data-date="@slotDateOnly.ToString("yyyy-MM-dd")"
                                                 data-day-of-week="@dayOfWeekInt"
-                                                data-grade="@slot.GradeClass">
+                                                data-grade="@slot.GradeClass"
+                                                data-slot-type="@(isSmallGroup ? "SmallGroup" : "GroupCounseling")"
+                                                data-progress-id="@slot.CourseProgressId"
+                                                data-holiday="@(isHoliday ? "true" : "false")">
                                                 <td class="text-center">
                                                     @if (isDisabled)
                                                     {
@@ -1006,24 +1070,33 @@
                                                     }
                                                     else
                                                     {
-                                                        <input type="checkbox" name="slotIds" value="@slot.Id" class="form-check-input recurring-slot-checkbox" />
+                                                        <input type="checkbox" name="slotIds" value="@slot.Id"
+                                                               class="form-check-input recurring-slot-checkbox"
+                                                               data-slot-type="@(isSmallGroup ? "SmallGroup" : "GroupCounseling")"
+                                                               data-progress-id="@slot.CourseProgressId"
+                                                               onchange="updateRecurringCreditSummary()" />
                                                     }
                                                 </td>
                                                 <td>
-                                                    <div class="fw-bold">@slotTpe.ToString("yyyy/MM/dd") (週@dayOfWeekZh)</div>
+                                                    <div class="fw-bold">@slotTpe.ToString("yyyy/MM/dd") (週@(dayOfWeekZh))</div>
                                                     <div class="small text-muted">@slotTpe.ToString("HH:mm") ~ @BookingService.ToTaipeiTime(slot.EndsAtUtc).ToString("HH:mm")</div>
                                                 </td>
-                                                <td>
-                                                    <span class="badge @(slot.SlotType == SlotType.GroupCounseling ? "bg-info-subtle text-info border border-info-subtle" : "bg-primary-subtle text-primary border border-primary-subtle")">
-                                                        @(slot.SlotType == SlotType.GroupCounseling ? "團體輔導" : "小組指導")
+                                                <td class="text-center">
+                                                    <span class="badge @(isSmallGroup ? "bg-primary-subtle text-primary border border-primary-subtle" : "bg-info-subtle text-info border border-info-subtle")">
+                                                        @(isSmallGroup ? "小組指導" : "團體輔導")
                                                     </span>
+                                                    <div class="text-muted" style="font-size: 0.7rem;">@(isSmallGroup ? "扣 1 堂" : "免扣堂")</div>
                                                 </td>
                                                 <td>
                                                     <div class="fw-semibold">@slot.CourseProgress?.Title</div>
                                                     <div class="small text-muted">年別：@slot.GradeClass ｜ 師資：@slot.TeacherUser?.DisplayName</div>
                                                 </td>
-                                                <td>
-                                                    @if (isMyBooked)
+                                                <td class="text-center">
+                                                    @if (isHoliday)
+                                                    {
+                                                        <span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="@holidayName">停課不開放</span>
+                                                    }
+                                                    else if (isMyBooked)
                                                     {
                                                         <span class="badge bg-success-subtle text-success">已預約</span>
                                                     }
@@ -1049,7 +1122,7 @@
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">取消</button>
-                        <button type="submit" class="btn btn-primary btn-sm px-4 fw-bold" onclick="return confirmRecurringSubmit();">
+                        <button type="submit" id="btnRecurringSubmit" class="btn btn-primary btn-sm px-4 fw-bold" onclick="return confirmRecurringSubmit();">
                             <i class="bi bi-check-all me-1"></i>一次預約所選時段
                         </button>
                     </div>
@@ -1355,6 +1428,15 @@
         }
         window.openRecurringBookingModal = openRecurringBookingModal;
 
+        function getWeekMondayKey(dateStr) {
+            if (!dateStr) return '';
+            const parts = dateStr.split('-').map(Number);
+            const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+            const daysSinceMonday = (dt.getUTCDay() + 6) % 7;
+            dt.setUTCDate(dt.getUTCDate() - daysSinceMonday);
+            return dt.toISOString().slice(0, 10);
+        }
+
         function filterRecurringSlots() {
             // 取得選取的星期集合
             const activeDays = new Set();
@@ -1363,23 +1445,142 @@
             });
 
             const gradeFilter = document.getElementById('recurringGradeFilter')?.value || '';
+            const frequency = document.querySelector('input[name="recurringFrequency"]:checked')?.value || 'weekly';
+            const skipHolidayWeeks = document.getElementById('recurringSkipHolidayWeeks')?.checked ?? true;
 
-            document.querySelectorAll('.recurring-slot-row').forEach(row => {
+            const rows = Array.from(document.querySelectorAll('.recurring-slot-row'));
+            const candidateRows = [];
+            let skippedHolidayCount = 0;
+
+            rows.forEach(row => {
                 const day = row.getAttribute('data-day-of-week');
                 const grade = row.getAttribute('data-grade') || '';
+                const isHoliday = row.getAttribute('data-holiday') === 'true';
 
                 const matchesDay = activeDays.has(day);
                 const matchesGrade = !gradeFilter || grade === gradeFilter || grade.includes(gradeFilter);
 
                 if (matchesDay && matchesGrade) {
-                    row.classList.remove('d-none');
+                    if (isHoliday && skipHolidayWeeks) {
+                        skippedHolidayCount++;
+                        row.classList.add('d-none');
+                        const chk = row.querySelector('.recurring-slot-checkbox');
+                        if (chk) chk.checked = false;
+                    } else {
+                        candidateRows.push(row);
+                    }
                 } else {
                     row.classList.add('d-none');
-                    // 隱藏時取消勾選避免誤提交
                     const chk = row.querySelector('.recurring-slot-checkbox');
                     if (chk) chk.checked = false;
                 }
             });
+
+            // 若為隔週模式，依週一鍵值篩選隔週
+            let allowedMondays = null;
+            if (frequency === 'biweekly') {
+                const openMondaysSet = new Set();
+                candidateRows.forEach(row => {
+                    const isHoliday = row.getAttribute('data-holiday') === 'true';
+                    if (!isHoliday) {
+                        openMondaysSet.add(getWeekMondayKey(row.getAttribute('data-date')));
+                    }
+                });
+
+                const orderedMondays = Array.from(openMondaysSet).sort();
+                allowedMondays = new Set();
+
+                if (orderedMondays.length > 0) {
+                    if (skipHolidayWeeks) {
+                        // 以實際開放週次隔週排課（遇停課週自動順延至下一開放週）
+                        for (let i = 0; i < orderedMondays.length; i += 2) {
+                            allowedMondays.add(orderedMondays[i]);
+                        }
+                    } else {
+                        // 以日曆週數維持原單／雙週節奏（遇停課週直接略過不順延）
+                        const firstDt = new Date(orderedMondays[0] + 'T00:00:00Z');
+                        orderedMondays.forEach(m => {
+                            const curDt = new Date(m + 'T00:00:00Z');
+                            const weekOffset = Math.round((curDt - firstDt) / (7 * 24 * 60 * 60 * 1000));
+                            if (weekOffset % 2 === 0) {
+                                allowedMondays.add(m);
+                            }
+                        });
+                    }
+                }
+            }
+
+            candidateRows.forEach(row => {
+                const weekKey = getWeekMondayKey(row.getAttribute('data-date'));
+                const isHoliday = row.getAttribute('data-holiday') === 'true';
+                const matchesFrequency = !allowedMondays || (!isHoliday && allowedMondays.has(weekKey));
+
+                if (matchesFrequency) {
+                    row.classList.remove('d-none');
+                } else {
+                    row.classList.add('d-none');
+                    const chk = row.querySelector('.recurring-slot-checkbox');
+                    if (chk) chk.checked = false;
+                }
+            });
+
+            const holidayBadge = document.getElementById('recurringHolidaySkippedBadge');
+            if (holidayBadge) {
+                holidayBadge.textContent = skippedHolidayCount > 0
+                    ? `（已自動跳過 ${skippedHolidayCount} 筆休假停課時段）`
+                    : '';
+            }
+
+            const noticeBox = document.getElementById('recurringAutoSelectNotice');
+            if (noticeBox) noticeBox.classList.add('d-none');
+
+            updateRecurringCreditSummary();
+        }
+
+        function updateRecurringCreditSummary() {
+            const form = document.getElementById('recurringBookingForm');
+            if (!form) return;
+
+            const totalCredits = parseInt(form.getAttribute('data-total-credits') || '0', 10);
+            const checkedBoxes = Array.from(document.querySelectorAll('.recurring-slot-checkbox:checked'));
+
+            let smallGroupCount = 0;
+            let groupCounselingCount = 0;
+
+            checkedBoxes.forEach(chk => {
+                if (chk.getAttribute('data-slot-type') === 'SmallGroup') {
+                    smallGroupCount++;
+                } else {
+                    groupCounselingCount++;
+                }
+            });
+
+            const totalSelected = checkedBoxes.length;
+            const remainingAfter = totalCredits - smallGroupCount;
+            const isInsufficient = remainingAfter < 0;
+
+            const statsEl = document.getElementById('recurringSelectionStats');
+            if (statsEl) {
+                const remainClass = isInsufficient ? 'text-danger' : 'text-success';
+                statsEl.innerHTML =
+                    `已勾選 <strong>${totalSelected}</strong> 堂（小組指導 <strong>${smallGroupCount}</strong> 堂【扣 ${smallGroupCount} 堂】、團體輔導 <strong>${groupCounselingCount}</strong> 堂【免扣堂】）｜預估剩餘 <strong class="${remainClass}">${remainingAfter}</strong> 堂`;
+            }
+
+            const warnBox = document.getElementById('recurringCreditWarning');
+            const warnText = document.getElementById('recurringCreditWarningText');
+            const submitBtn = document.getElementById('btnRecurringSubmit');
+
+            if (isInsufficient) {
+                const shortfall = smallGroupCount - totalCredits;
+                if (warnText) {
+                    warnText.textContent = `剩餘堂數不足！目前可用 ${totalCredits} 堂，但已勾選 ${smallGroupCount} 堂小組指導（尚缺 ${shortfall} 堂）。請取消部分小組指導勾選或先儲值。`;
+                }
+                if (warnBox) warnBox.classList.remove('d-none');
+                if (submitBtn) submitBtn.disabled = true;
+            } else {
+                if (warnBox) warnBox.classList.add('d-none');
+                if (submitBtn) submitBtn.disabled = false;
+            }
         }
 
         function toggleAllDays(select) {
@@ -1398,20 +1599,87 @@
         }
 
         function selectAllVisibleSlots(checked) {
+            const form = document.getElementById('recurringBookingForm');
+            const totalCredits = parseInt(form?.getAttribute('data-total-credits') || '0', 10);
+            const existingProgressCsv = form?.getAttribute('data-existing-sg-progress') || '';
+            const usedProgressIds = new Set(existingProgressCsv ? existingProgressCsv.split(',').filter(Boolean) : []);
+
+            let usedSmallGroupCredits = 0;
+            let skippedByCredits = 0;
+            let skippedBySameProgress = 0;
+
             document.querySelectorAll('.recurring-slot-row:not(.d-none) .recurring-slot-checkbox').forEach(chk => {
-                if (!chk.disabled) {
-                    chk.checked = checked;
+                if (chk.disabled) return;
+
+                if (!checked) {
+                    chk.checked = false;
+                    return;
+                }
+
+                const slotType = chk.getAttribute('data-slot-type');
+                if (slotType === 'SmallGroup') {
+                    const progressId = chk.getAttribute('data-progress-id') || '';
+                    if (progressId && usedProgressIds.has(progressId)) {
+                        chk.checked = false;
+                        skippedBySameProgress++;
+                        return;
+                    }
+                    if (usedSmallGroupCredits >= totalCredits) {
+                        chk.checked = false;
+                        skippedByCredits++;
+                        return;
+                    }
+                    chk.checked = true;
+                    usedSmallGroupCredits++;
+                    if (progressId) usedProgressIds.add(progressId);
+                } else {
+                    chk.checked = true;
                 }
             });
+
+            const noticeBox = document.getElementById('recurringAutoSelectNotice');
+            const noticeText = document.getElementById('recurringAutoSelectNoticeText');
+            if (checked && (skippedByCredits > 0 || skippedBySameProgress > 0)) {
+                const reasons = [];
+                if (skippedByCredits > 0) reasons.push(`有 ${skippedByCredits} 堂小組指導因剩餘堂數上限（可用 ${totalCredits} 堂）未勾選`);
+                if (skippedBySameProgress > 0) reasons.push(`有 ${skippedBySameProgress} 堂小組指導因同一課程進度限預約 1 堂未勾選`);
+                if (noticeText) noticeText.textContent = `已智慧勾選可預約時段：${reasons.join('；')}。`;
+                if (noticeBox) noticeBox.classList.remove('d-none');
+            } else if (noticeBox) {
+                noticeBox.classList.add('d-none');
+            }
+
+            updateRecurringCreditSummary();
         }
 
         function confirmRecurringSubmit() {
-            const checkedBoxes = document.querySelectorAll('.recurring-slot-checkbox:checked');
+            const form = document.getElementById('recurringBookingForm');
+            const totalCredits = parseInt(form?.getAttribute('data-total-credits') || '0', 10);
+            const checkedBoxes = Array.from(document.querySelectorAll('.recurring-slot-checkbox:checked'));
             if (checkedBoxes.length === 0) {
                 alert('請至少勾選一個欲預約的時段！');
                 return false;
             }
-            return confirm(`確認要一次批次預約所勾選的 ${checkedBoxes.length} 個時段嗎？`);
+
+            let smallGroupCount = 0;
+            let groupCounselingCount = 0;
+            checkedBoxes.forEach(chk => {
+                if (chk.getAttribute('data-slot-type') === 'SmallGroup') smallGroupCount++;
+                else groupCounselingCount++;
+            });
+
+            if (smallGroupCount > totalCredits) {
+                alert(`剩餘堂數不足！目前可用 ${totalCredits} 堂，但已勾選 ${smallGroupCount} 堂小組指導，請減少勾選後再試。`);
+                return false;
+            }
+
+            const remain = totalCredits - smallGroupCount;
+            return confirm(
+                `確認要一次批次預約所勾選的 ${checkedBoxes.length} 個時段嗎？\n` +
+                `・小組指導：${smallGroupCount} 堂（預計扣抵 ${smallGroupCount} 堂）\n` +
+                `・團體輔導：${groupCounselingCount} 堂（免扣堂）\n` +
+                `・預約後預估剩餘：${remain} 堂`
+            );
         }
     </script>
 }

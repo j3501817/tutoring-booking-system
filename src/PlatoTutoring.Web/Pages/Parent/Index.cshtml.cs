@@ -21,6 +21,91 @@ public class CalendarDaySummary
     public bool IsFull => TotalRemainingSeats <= 0 && TotalSlots > 0;
 }
 
+public record RecurringCreditCheckResult(
+    bool IsSufficient,
+    int RequiredCredits,
+    int SmallGroupCount,
+    int GroupCounselingCount,
+    int Shortfall);
+
+public static class RecurringBookingHelper
+{
+    /// <summary>
+    /// 取得該日期所屬週的週一日期（週一～週日視為同一週）。
+    /// </summary>
+    public static DateOnly GetWeekMonday(DateOnly date)
+    {
+        var daysSinceMonday = ((int)date.DayOfWeek + 6) % 7;
+        return date.AddDays(-daysSinceMonday);
+    }
+
+    /// <summary>
+    /// 針對開放時段日期清單（已排除休假日）計算隔週（每 2 週一次）應保留的週一鍵值集合。
+    /// - skipHolidayWeeks = true：以實際開放週次隔週排課（遇停課週自動跳過並順延至下一開放週）。
+    /// - skipHolidayWeeks = false：以日曆週數維持原單／雙週節奏（遇停課週直接略過不順延）。
+    /// </summary>
+    public static HashSet<DateOnly> SelectBiWeeklyMondays(IEnumerable<DateOnly> openSlotDates, bool skipHolidayWeeks)
+    {
+        var orderedMondays = openSlotDates
+            .Select(GetWeekMonday)
+            .Distinct()
+            .OrderBy(d => d)
+            .ToList();
+
+        var selected = new HashSet<DateOnly>();
+        if (orderedMondays.Count == 0)
+            return selected;
+
+        if (skipHolidayWeeks)
+        {
+            for (int i = 0; i < orderedMondays.Count; i += 2)
+            {
+                selected.Add(orderedMondays[i]);
+            }
+        }
+        else
+        {
+            var firstMonday = orderedMondays[0];
+            foreach (var monday in orderedMondays)
+            {
+                var weekOffset = (monday.DayNumber - firstMonday.DayNumber) / 7;
+                if (weekOffset % 2 == 0)
+                {
+                    selected.Add(monday);
+                }
+            }
+        }
+
+        return selected;
+    }
+
+    /// <summary>
+    /// 計算批次預約所需堂數並檢核學生可用堂數是否足夠（小組指導 1 堂／次，團體輔導免扣堂）。
+    /// </summary>
+    public static RecurringCreditCheckResult EvaluateCredits(int studentTotalCredits, IEnumerable<SlotType> slotTypes)
+    {
+        var smallGroupCount = 0;
+        var groupCounselingCount = 0;
+
+        foreach (var t in slotTypes)
+        {
+            if (t == SlotType.SmallGroup)
+                smallGroupCount++;
+            else
+                groupCounselingCount++;
+        }
+
+        var requiredCredits = smallGroupCount;
+        var shortfall = Math.Max(0, requiredCredits - studentTotalCredits);
+        return new RecurringCreditCheckResult(
+            IsSufficient: shortfall == 0,
+            RequiredCredits: requiredCredits,
+            SmallGroupCount: smallGroupCount,
+            GroupCounselingCount: groupCounselingCount,
+            Shortfall: shortfall);
+    }
+}
+
 [Authorize(Policy = "ParentAccess")]
 public class IndexModel : PageModel
 {
@@ -347,21 +432,85 @@ public class IndexModel : PageModel
             purposeName = defPurpose?.Name ?? "課後輔導";
         }
 
-        if (slotIds == null || slotIds.Count == 0)
+        var distinctSlotIds = slotIds?.Distinct().ToList() ?? new List<int>();
+        if (distinctSlotIds.Count == 0)
         {
             TempData["ErrorMessage"] = "請至少勾選一個週期預約時段。";
             return RedirectToPage(new { studentId });
         }
 
+        var student = await _db.Students.FindAsync(studentId);
+        if (student == null)
+        {
+            TempData["ErrorMessage"] = "找不到指定學生資料。";
+            return RedirectToPage(new { studentId });
+        }
+
+        var selectedSlots = await _db.TutoringSlots
+            .Where(s => distinctSlotIds.Contains(s.Id))
+            .OrderBy(s => s.StartsAtUtc)
+            .ToListAsync();
+
+        if (selectedSlots.Count == 0)
+        {
+            TempData["ErrorMessage"] = "找不到所選的預約時段，請重新整理後再試。";
+            return RedirectToPage(new { studentId });
+        }
+
+        var activeHolidays = await _db.AcademicHolidays
+            .Where(h => h.IsActive)
+            .Select(h => h.Date)
+            .ToListAsync();
+        var holidaySet = activeHolidays.ToHashSet();
+
+        var eligibleSlots = new List<TutoringSlot>();
+        var skippedHolidayCount = 0;
+
+        foreach (var slot in selectedSlots)
+        {
+            var slotDate = DateOnly.FromDateTime(BookingService.ToTaipeiTime(slot.StartsAtUtc));
+            if (holidaySet.Contains(slotDate))
+            {
+                skippedHolidayCount++;
+                continue;
+            }
+            eligibleSlots.Add(slot);
+        }
+
+        if (eligibleSlots.Count == 0)
+        {
+            TempData["ErrorMessage"] = "所選時段均為休假停課日，已自動跳過，未建立任何預約。";
+            return RedirectToPage(new { studentId });
+        }
+
+        // 剩餘堂數預檢：避免小組指導勾選超過剩餘可用堂數，導致只預約一半
+        var creditCheck = RecurringBookingHelper.EvaluateCredits(
+            student.TotalCredits,
+            eligibleSlots.Select(s => s.SlotType));
+
+        if (!creditCheck.IsSufficient)
+        {
+            TempData["ErrorMessage"] =
+                $"剩餘堂數不足，無法完成批次預約！目前可用 {student.TotalCredits} 堂（贈送 {student.BonusCredits} 堂＋付費 {student.PaidCredits} 堂），" +
+                $"本次勾選之小組指導共需 {creditCheck.RequiredCredits} 堂（尚缺 {creditCheck.Shortfall} 堂；團體輔導免扣堂），請減少勾選時段或先儲值後再試。";
+            return RedirectToPage(new { studentId });
+        }
+
         var successCount = 0;
+        var smallGroupSuccessCount = 0;
+        var groupCounselingSuccessCount = 0;
         var failMessages = new List<string>();
 
-        foreach (var slotId in slotIds)
+        foreach (var slot in eligibleSlots)
         {
             try
             {
-                await _bookingService.CreateBookingAsync(slotId, studentId, user.Id, purposeName);
+                await _bookingService.CreateBookingAsync(slot.Id, studentId, user.Id, purposeName);
                 successCount++;
+                if (slot.SlotType == SlotType.SmallGroup)
+                    smallGroupSuccessCount++;
+                else
+                    groupCounselingSuccessCount++;
             }
             catch (Exception ex)
             {
@@ -371,8 +520,22 @@ public class IndexModel : PageModel
 
         if (successCount > 0)
         {
-            var note = failMessages.Count > 0 ? $"（其餘 {failMessages.Count} 筆失敗：{failMessages.First()}）" : "";
-            TempData["SuccessMessage"] = $"已成功批次預約 {successCount} 堂課{note}！";
+            var latestStudent = await _db.Students.AsNoTracking().FirstOrDefaultAsync(s => s.Id == studentId);
+            var remainingSummary = latestStudent != null
+                ? $"，剩餘可用 {latestStudent.TotalCredits} 堂（贈送 {latestStudent.BonusCredits}＋付費 {latestStudent.PaidCredits}）"
+                : string.Empty;
+
+            var detailParts = new List<string>();
+            if (smallGroupSuccessCount > 0) detailParts.Add($"小組指導 {smallGroupSuccessCount} 堂【扣 {smallGroupSuccessCount} 堂】");
+            if (groupCounselingSuccessCount > 0) detailParts.Add($"團體輔導 {groupCounselingSuccessCount} 堂【免扣堂】");
+            var detailText = detailParts.Count > 0 ? $"（{string.Join("、", detailParts)}）" : string.Empty;
+
+            var extraNotes = new List<string>();
+            if (skippedHolidayCount > 0) extraNotes.Add($"已自動跳過 {skippedHolidayCount} 筆休假停課時段");
+            if (failMessages.Count > 0) extraNotes.Add($"其餘 {failMessages.Count} 筆失敗：{failMessages.First()}");
+            var noteText = extraNotes.Count > 0 ? $"（{string.Join("；", extraNotes)}）" : string.Empty;
+
+            TempData["SuccessMessage"] = $"已成功批次預約 {successCount} 堂課{detailText}{remainingSummary}{noteText}！";
         }
         else
         {
