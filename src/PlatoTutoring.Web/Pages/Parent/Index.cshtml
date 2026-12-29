@@ -944,7 +944,7 @@
                                 </div>
                                 <div class="col-12 col-md-5">
                                     <label class="form-label small fw-bold text-dark mb-1">年別篩選：</label>
-                                    <select class="form-select form-select-sm" id="recurringGradeFilter" onchange="filterRecurringSlots()">
+                                    <select class="form-select form-select-sm" id="recurringGradeFilter">
                                         <option value="">全部年別</option>
                                         @foreach (var g in Model.GradeOptions)
                                         {
@@ -954,16 +954,16 @@
                                 </div>
                                 <div class="col-12 col-md-6">
                                     <label class="form-label small fw-bold text-dark mb-1">週期頻率：</label>
-                                    <div class="btn-group btn-group-sm w-100" role="group" aria-label="週期頻率">
-                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqWeekly" value="weekly" checked onchange="filterRecurringSlots()">
-                                        <label class="btn btn-outline-primary fw-semibold" for="freqWeekly">每週</label>
-                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqBiweekly" value="biweekly" onchange="filterRecurringSlots()">
-                                        <label class="btn btn-outline-primary fw-semibold" for="freqBiweekly">隔週（每 2 週）</label>
+                                    <div class="btn-group btn-group-sm d-flex w-100" role="group" aria-label="週期頻率">
+                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqWeekly" value="weekly" checked>
+                                        <label class="btn btn-outline-primary fw-semibold d-flex align-items-center justify-content-center text-center" style="flex: 1 1 0; width: 50%; line-height: 1.2;" for="freqWeekly">每週</label>
+                                        <input type="radio" class="btn-check" name="recurringFrequency" id="freqBiweekly" value="biweekly">
+                                        <label class="btn btn-outline-primary fw-semibold d-flex align-items-center justify-content-center text-center" style="flex: 1 1 0; width: 50%; line-height: 1.2;" for="freqBiweekly">隔週（每 2 週）</label>
                                     </div>
                                 </div>
                                 <div class="col-12 col-md-6">
                                     <div class="form-check form-switch mt-md-3">
-                                        <input class="form-check-input" type="checkbox" role="switch" id="recurringSkipHolidayWeeks" checked onchange="filterRecurringSlots()">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="recurringSkipHolidayWeeks" checked>
                                         <label class="form-check-label small fw-bold text-dark" for="recurringSkipHolidayWeeks">
                                             自動跳過休假日／停課週
                                         </label>
@@ -1017,7 +1017,8 @@
                         <!-- 可預約時段清單 -->
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="small fw-bold text-dark">
-                                可預約時段清單：
+                                可預約時段清單
+                                <span class="badge bg-light text-dark border ms-1" id="recurringVisibleCountBadge">符合 @Model.AllCurrentSlots.Count 筆</span>
                                 <span class="text-muted fw-normal ms-1" id="recurringHolidaySkippedBadge"></span>
                             </span>
                             <span class="small text-muted d-md-none" style="font-size: 0.75rem;"><i class="bi bi-arrows-expand me-1"></i>可左右滑動查看</span>
@@ -1115,6 +1116,9 @@
                                                 </td>
                                             </tr>
                                         }
+                                        <tr id="recurringNoMatchRow" class="d-none">
+                                            <td colspan="5" class="text-center text-muted py-4">目前沒有符合篩選條件的可預約時段，請調整星期、年別或週期條件。</td>
+                                        </tr>
                                     }
                                 </tbody>
                             </table>
@@ -1409,6 +1413,13 @@
                 });
             });
 
+            // 綁定年別、週期頻率、跳過停課週變更事件，即時同步篩選清單
+            document.getElementById('recurringGradeFilter')?.addEventListener('change', filterRecurringSlots);
+            document.querySelectorAll('input[name="recurringFrequency"]').forEach(radio => {
+                radio.addEventListener('change', filterRecurringSlots);
+            });
+            document.getElementById('recurringSkipHolidayWeeks')?.addEventListener('change', filterRecurringSlots);
+
             // 監聽週期預約 Modal 開啟，自動重新整理過濾
             const recModal = document.getElementById('modalRecurringBooking');
             if (recModal) {
@@ -1437,6 +1448,31 @@
             return dt.toISOString().slice(0, 10);
         }
 
+        function matchesRecurringGradeFilter(slotGrade, selectedGrade) {
+            if (!selectedGrade) return true;
+            const g = (slotGrade || '').trim();
+            const sel = selectedGrade.trim();
+            if (!g) return false;
+            if (g === sel || g.includes(sel) || sel.includes(g)) return true;
+            if (g === '全學年' || g === '全年級' || g === '不限') return true;
+            if ((g.includes('國中') && g.includes('全')) && sel.startsWith('國')) return true;
+            if ((g.includes('高中') && g.includes('全')) && sel.startsWith('高')) return true;
+            if ((g.includes('國小') && g.includes('全')) && sel.startsWith('小')) return true;
+            return false;
+        }
+
+        function setRecurringRowVisible(row, visible) {
+            if (visible) {
+                row.classList.remove('d-none');
+                row.style.display = '';
+            } else {
+                row.classList.add('d-none');
+                row.style.display = 'none';
+                const chk = row.querySelector('.recurring-slot-checkbox');
+                if (chk) chk.checked = false;
+            }
+        }
+
         function filterRecurringSlots() {
             // 取得選取的星期集合
             const activeDays = new Set();
@@ -1458,21 +1494,17 @@
                 const isHoliday = row.getAttribute('data-holiday') === 'true';
 
                 const matchesDay = activeDays.has(day);
-                const matchesGrade = !gradeFilter || grade === gradeFilter || grade.includes(gradeFilter);
+                const matchesGrade = matchesRecurringGradeFilter(grade, gradeFilter);
 
                 if (matchesDay && matchesGrade) {
                     if (isHoliday && skipHolidayWeeks) {
                         skippedHolidayCount++;
-                        row.classList.add('d-none');
-                        const chk = row.querySelector('.recurring-slot-checkbox');
-                        if (chk) chk.checked = false;
+                        setRecurringRowVisible(row, false);
                     } else {
                         candidateRows.push(row);
                     }
                 } else {
-                    row.classList.add('d-none');
-                    const chk = row.querySelector('.recurring-slot-checkbox');
-                    if (chk) chk.checked = false;
+                    setRecurringRowVisible(row, false);
                 }
             });
 
@@ -1510,19 +1542,30 @@
                 }
             }
 
+            let visibleCount = 0;
             candidateRows.forEach(row => {
                 const weekKey = getWeekMondayKey(row.getAttribute('data-date'));
                 const isHoliday = row.getAttribute('data-holiday') === 'true';
                 const matchesFrequency = !allowedMondays || (!isHoliday && allowedMondays.has(weekKey));
 
                 if (matchesFrequency) {
-                    row.classList.remove('d-none');
+                    setRecurringRowVisible(row, true);
+                    visibleCount++;
                 } else {
-                    row.classList.add('d-none');
-                    const chk = row.querySelector('.recurring-slot-checkbox');
-                    if (chk) chk.checked = false;
+                    setRecurringRowVisible(row, false);
                 }
             });
+
+            const noMatchRow = document.getElementById('recurringNoMatchRow');
+            if (noMatchRow) {
+                noMatchRow.classList.toggle('d-none', visibleCount > 0);
+                noMatchRow.style.display = visibleCount > 0 ? 'none' : '';
+            }
+
+            const countBadge = document.getElementById('recurringVisibleCountBadge');
+            if (countBadge) {
+                countBadge.textContent = `符合 ${visibleCount} 筆`;
+            }
 
             const holidayBadge = document.getElementById('recurringHolidaySkippedBadge');
             if (holidayBadge) {
@@ -1536,6 +1579,7 @@
 
             updateRecurringCreditSummary();
         }
+        window.filterRecurringSlots = filterRecurringSlots;
 
         function updateRecurringCreditSummary() {
             const form = document.getElementById('recurringBookingForm');
