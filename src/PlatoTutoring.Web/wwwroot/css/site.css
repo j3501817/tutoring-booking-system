@@ -100,6 +100,27 @@ html, body {
   display: block;
 }
 
+.brand-collab-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.brand-collab-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
+  font-weight: 500;
+  font-size: 0.95em;
+  line-height: 1;
+  color: #f6c453;
+  opacity: 0.95;
+  transform: translateY(-0.5px);
+}
+
 .sidebar-section-label {
   font-size: 0.72rem;
   text-transform: uppercase;
